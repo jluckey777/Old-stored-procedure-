@@ -1,0 +1,570 @@
+CREATE  PROCEDURE [dbo].[Prod_Snapshot]
+        @StartProdID int,
+        @EndProdID int,
+        @Option int,
+        @Need_Help_Question_Mark varchar(8000)
+ 
+/**********************************************************
+Created By:      Jonathan Luckey
+Date Created:   20071121
+Path To Script: \\Fs1\public\Production-Dept\1DOCUMENTATION\1ProdScripts\Users\JLuckey\Prod_SnapShot_SPROC_20080226.sql
+**********************************************************/
+ 
+AS
+ 
+IF @Need_Help_Question_Mark is not null
+BEGIN
+create table #temp_ProdTest_Help (OptionDesc varchar (8000))
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 1 returns a snapshot of active conversion and QC, QC status history and status counts, Item counts and ScanSet Counts.'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 2  returns a snapshot of active/Inactive conversion and QC, QC status history and status counts, Item counts and ScanSet Counts.'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 3 returns a snapshot of Active Bates and Media Size Jobs'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 4 returns a snapshot of Active/Inactive Bates and Media Size Jobs'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 5 returns a snapshot for DEW jobs.'
+-- INSERT INTO #temp_ProdTest_Help
+--    SELECT 'Option 6 returns a snapshot of elapsed run time for each job ID per production ID in minutes'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Option 7 will return results for option 1 through option 6.'
+INSERT INTO #temp_ProdTest_Help
+   SELECT 'Set @Need_Help_Question_Mark to null if you dont require anymore help '
+ 
+ 
+SELECT * FROM #temp_ProdTest_Help
+GOTO ENDSPROC
+END
+ 
+IF (@StartProdID > @EndProdID)
+BEGIN
+  SET NOCOUNT OFF
+  RAISERROR('Error! The Start Production ID (@StartProdID) Must Be Greater Than Or Equal To The End Production ID (@EndProdID).' , 16 , 1 )
+  RETURN (-1)
+goto    ENDsproc
+END
+ 
+IF exists (select CONVERT(VARCHAR(8), GETDATE(), 112) where  getdate() > '20110301')
+BEGIN
+  SET NOCOUNT OFF
+  RAISERROR('Error! Daylight Savings time table in option 5 needs to be updated, please consult production DBA.' , 16 , 1 )
+return
+GOTO ENDsproc
+ 
+end
+/****************Active Conversion and QC Jobs only****************/
+ 
+If       @Option = 1
+or       @option = 7
+ 
+begin
+ 
+Select 'Active Conversion and QC Jobs only'
+ 
+SELECT  zr.ProductionID,
+        zr.RunDesc,
+        Case    
+                When zr.hastext = 0 Then 'No'
+                When zr.hastext = 1 Then 'Yes'
+        END as 'Text Extraction',
+        Case
+                When zr.HasDocLevelExcelText = 0 Then 'No'
+                WHEN zr.HasDocLevelExcelText = 1 Then 'Yes'
+        END As 'HasDocLevelExcelText',
+        Case    
+                When zj.recordstatus = 1 Then 'Active'
+                When zj.recordstatus = 0 Then 'Not Active'
+        END as 'Job Active',
+        zj.JobID,
+        zj.Createddate,
+        zm.ModuleDesc,
+        Count (Distinct zi.dpid) as 'Item Count',
+        zu.FirstName,
+        zu.LastName
+ 
+From    PM_Productionrun zr
+Join    PM_Job zj
+                on zj.runid = zr.runid
+Join    PM_User zu
+                on zu.UserID = zj.Createdby
+Join    PM_ModuleType zm
+                on zj.moduletypeid = zm.moduletypeid
+Join    PM_ProductionItem zi
+                on zr.runid = zi.runid
+ 
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+and      zj.moduletypeid between 1 and 2
+and      zj.recordstatus = 1
+GROUP BY
+        zr.ProductionID,
+        zr.RunDesc,
+--      zrs.runstatusdesc,
+        zr.HasText,
+        zr.HasDocLevelExcelText,
+        zj.recordstatus,
+        zj.JobID,
+        zi.runid,
+        zu.FirstName,
+        zu.LastName,
+        zm.ModuleDesc,
+        zj.Createddate
+ 
+ORDER BY zr.ProductionID,
+        zj.jobid,
+        zj.Createddate
+ 
+Select
+        zr.productionID,
+        zq.QCStatusDesc,
+        Count (distinct zi.dpid) as 'Item_Counts'
+From    PM_ProductionItem zi
+Join     PM_QCStatus zq
+on      zi.QCStatusid = zq.QCstatusid
+Join    PM_Productionrun zr
+on       zr.runid = zi.runid
+Join    PM_Job zj
+on      zr.runid = zj.runid
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+and      zj.recordstatus = 1
+Group By
+        zr.productionID,
+        zq.QCStatusDesc,
+        zi.QCStatusID
+Order by zr.productionid
+ 
+ 
+Select
+        zr.ProductionID,
+        zr.RunDesc,
+        Count(zi.Itemfilename) as ScanSet_Item_Count
+       
+Into    #Tmp_Table_If_3
+From    PM_Productionrun zr
+left outer Join PM_ProductionItem zi
+        on       zr.runid = zi.runid and right(zi.Itemfilename, 27) like '\%' and zi.recordstatus = 1
+ 
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+ 
+ 
+group by zr.ProductionID,
+        zr.RunDesc
+Order by zr.productionid
+ 
+Create table #Tmp_Table_If_4 (Productionid int, ScanSets_Exist varchar(200))
+ 
+Insert into  #Tmp_Table_If_4 (Productionid, Scansets_Exist)
+Select
+        productionid,
+        CASE WHEN ScanSet_Item_Count <> 0
+        THEN 'Exports contain scansets'
+        else 'No active Scansets Exist in selected production ID'
+end
+FROM    #Tmp_Table_If_3
+ 
+Select 
+        tmp3.productionID,
+        tmp3.rundesc,
+        tmp3.ScanSet_Item_Count,
+        tmp4.Scansets_Exist
+From    #Tmp_Table_If_3 tmp3
+join     #Tmp_Table_If_4 tmp4
+        on tmp3.productionid = tmp4.productionid
+END
+ 
+/****************Full History of Conversion and QC****************/
+ 
+If      @Option = 2
+ 
+or       @option = 7
+ 
+begin
+ 
+Select   'Full History of Conversion and QC'
+ 
+SELECT  zr.ProductionID,
+        zr.RunDesc,
+        Case    
+                When zr.hastext = 0 Then 'No'
+                When zr.hastext = 1 Then 'Yes'
+        END as 'Text Extraction',
+        Case
+                When zr.HasDocLevelExcelText = 0 Then 'No'
+                WHEN zr.HasDocLevelExcelText = 1 Then 'Yes'
+        END As 'HasDocLevelExcelText',
+        Case    
+                When zj.recordstatus = 1 Then 'Active'
+                When zj.recordstatus = 0 Then 'Not Active'
+        END as 'Job Active',
+        zj.JobID,
+        zj.Createddate,
+        zm.ModuleDesc,
+        Count (Distinct zi.dpid) as 'Item Count',
+        zu.FirstName,
+        zu.LastName
+ 
+From    PM_Productionrun zr
+Join    PM_Job zj
+                on zj.runid = zr.runid
+Join    PM_User zu
+                on zu.UserID = zj.Createdby
+Join    PM_ModuleType zm
+                on zj.moduletypeid = zm.moduletypeid
+Join    PM_ProductionItem zi
+                on zr.runid = zi.runid
+ 
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+and      zj.moduletypeid between 1 and 2
+GROUP BY
+        zr.ProductionID,
+        zr.RunDesc,
+--      zrs.runstatusdesc,
+        zr.HasText,
+        zr.HasDocLevelExcelText,
+        zj.recordstatus,
+        zj.JobID,
+        zi.runid,
+        zu.FirstName,
+        zu.LastName,
+        zm.ModuleDesc,
+        zj.Createddate
+ORDER BY zr.ProductionID,
+        zj.jobid,
+        zj.Createddate
+ 
+ 
+ 
+ 
+Select
+        zr.ProductionID,
+        zr.RunDesc,
+        Count(zi.Itemfilename) as ScanSet_Item_Count
+       
+Into    #Tmp_Table_If_1
+From    PM_Productionrun zr
+left     outer Join      PM_ProductionItem zi
+        on       zr.runid = zi.runid
+        and     right(zi.Itemfilename, 27) like '\%' and zi.recordstatus = 1
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+ 
+ 
+group by zr.ProductionID,
+        zr.RunDesc
+Order by zr.productionid
+ 
+Create table #Tmp_Table_If_2 (Productionid int, ScanSets_Exist varchar(200))
+ 
+Insert into  #Tmp_Table_If_2 (Productionid, Scansets_Exist)
+Select
+        productionid,
+        CASE WHEN ScanSet_Item_Count <> 0
+        THEN 'Exports contain scansets'
+        else 'No Active Scansets Exist in selected production ID'
+end
+FROM    #Tmp_Table_If_1
+ 
+Select 
+        tmp1.productionID,
+        tmp1.rundesc,
+        tmp1.ScanSet_Item_Count,
+        tmp2.Scansets_Exist
+From    #Tmp_Table_If_1 tmp1
+join     #Tmp_Table_If_2 tmp2
+        on tmp1.productionid = tmp2.productionid
+ 
+END
+ 
+ 
+ 
+/****************Active Bates and Media Size Jobs only****************/
+ 
+If       @Option = 3
+ 
+or       @option = 7
+ 
+ 
+begin
+ 
+select 'Active Bates and Media Size Jobs only'
+ 
+SELECT  DISTINCT
+        zr.ProductionID,
+        zr.RunDesc,
+--      zj.RunId,
+        zj.JobID,
+        zm.ModuleDesc,
+        Case    
+                When zj.recordstatus = 1 Then 'Active'
+                When zj.recordstatus = 0 Then 'Not Active'
+        END AS 'Job Active',
+        zj.ImageStampFormat,
+ 
+        ((Len(zj.ImageStampFormat) - CHARINDEX('#', REVERSE(zj.ImageStampFormat), 1))+1) - (CHARINDEX('#', zj.ImageStampFormat,1)-1) as 'Page_Level_Stamp_Padding',
+--      SUBSTRING(zj.ImageStampFormat , CHARINDEX('#', zj.ImageStampFormat,1) , ((Len(zj.ImageStampFormat) - CHARINDEX('#', REVERSE(zj.ImageStampFormat), 1))+1) - (CHARINDEX('#', zj.ImageStampFormat,1))+1) as 'Padding_#',
+        Case
+                When zj.SerialBatesSeed is null then 'No Serial Bates Set'
+                When zj.SerialBatesSeed is not null then zj.SerialBatesSeed
+                end AS SerialBatesSeed ,
+        Min(StartBates) as StartBates,
+        Max(EndBates) as EndBates,
+        Sum(zd.pagecount)as 'Page_Count',
+        Case
+                When zj.MediaNamePrefix is null then 'No Media Folder'
+                When zj.MediaNamePrefix is not null then zj.MediaNamePrefix
+                end as MediaNamePrefix,
+        zo.outputsetname,
+        Tifftype = Case when zj.StitchTiff = 1 then 'Multi-page' else 'Single-page' END,
+        Texttype = Case when zj.StitchText = 1 then 'Multi-page' else 'Single-page' END,
+        zs.[Description] as 'Level Stamping',
+        Case
+                When zj.resultid is null then 'No error returned'
+                When zj.resultid is not null then zru.resultdesc
+                end as Job_Result
+From     PM_Job zj
+left outer JOIN PM_ProductionRun zr
+ON      zr.runid = zj.runid
+JOIN    PM_SerialStampType zs
+ON      zs.SerialStampType = zj.SerialStampType
+JOIN    PM_Outputset zo
+ON      zo.outputsetid = zj.outputsetid
+ 
+left outer JOIN PM_Detail zd
+ON              zd.jobid = zj.jobid
+JOIN    PM_ModuleType zm
+on              zj.moduletypeid = zm.moduletypeid
+left outer Join PM_Result zru
+on              zj.resultid = zru.resultid
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+and     zj.recordstatus = 1
+and     zd.recordstatus = 1
+and      zj.moduletypeid in (3,5,6)
+Group By
+        zr.ProductionID,
+        zr.RunDesc,
+--      zj.RunId,
+        zj.JobID,
+        zj.ImageStampFormat,
+        zj.SerialBatesSeed,
+        zo.outputsetname,
+        zj.Stitchtiff,
+        zj.StitchText,
+        zs.[Description],
+        zj.MediaNamePrefix,
+        zm.ModuleDesc,
+        zj.recordstatus,
+        zj.resultid,
+        zru.resultdesc
+Order By zr.ProductionID, zj.jobid
+ 
+end
+ 
+/****************Full history of Bates and Media Size Jobs only****************/
+ 
+If       @Option = 4
+ 
+or       @option = 7
+ 
+Begin
+Select   'Full history of Bates and Media Size Jobs only'
+ 
+SELECT  DISTINCT
+        zr.ProductionID,
+        zr.RunDesc,
+--      zj.RunId,
+        zj.JobID,
+        zm.ModuleDesc,
+        Case    
+                When zj.recordstatus = 1 Then 'Active'
+                When zj.recordstatus = 0 Then 'Not Active'
+        END AS 'Job Active',
+        zj.ImageStampFormat,
+ 
+        ((Len(zj.ImageStampFormat) - CHARINDEX('#', REVERSE(zj.ImageStampFormat), 1))+1) - (CHARINDEX('#', zj.ImageStampFormat,1)-1) as 'Page_Level_Stamp_Padding',
+--      SUBSTRING(zj.ImageStampFormat , CHARINDEX('#', zj.ImageStampFormat,1) , ((Len(zj.ImageStampFormat) - CHARINDEX('#', REVERSE(zj.ImageStampFormat), 1))+1) - (CHARINDEX('#', zj.ImageStampFormat,1))+1) as 'Padding_#',
+        Case
+                When zj.SerialBatesSeed is null then 'No Serial Bates Set'
+                When zj.SerialBatesSeed is not null then zj.SerialBatesSeed
+                end AS SerialBatesSeed ,
+        Min(StartBates) as StartBates,
+        Max(EndBates) as EndBates,
+        Sum(zd.pagecount)as 'Page_Count',
+        Case
+                When zj.MediaNamePrefix is null then 'No Media Folder'
+                When zj.MediaNamePrefix is not null then zj.MediaNamePrefix
+                end as MediaNamePrefix,
+        zo.outputsetname,
+        Tifftype = Case when zj.StitchTiff = 1 then 'Multi-page' else 'Single-page' END,
+        Texttype = Case when zj.StitchText = 1 then 'Multi-page' else 'Single-page' END,
+        zs.[Description] as 'Level Stamping',
+        Case
+                When zj.resultid is null then 'No error returned'
+                When zj.resultid is not null then zru.resultdesc
+                end as Job_Result
+From     PM_Job zj
+left outer JOIN PM_ProductionRun zr
+ON      zr.runid = zj.runid
+JOIN    PM_SerialStampType zs
+ON      zs.SerialStampType = zj.SerialStampType
+JOIN    PM_Outputset zo
+ON      zo.outputsetid = zj.outputsetid
+ 
+left outer JOIN PM_Detail zd
+ON      zd.jobid = zj.jobid
+JOIN    PM_ModuleType zm
+        on zj.moduletypeid = zm.moduletypeid
+left outer Join PM_Result zru
+on      zj.resultid = zru.resultid
+WHERE   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+GROUP BY
+        zr.ProductionID,
+        zr.RunDesc,
+--      zj.RunId,
+        zj.JobID,
+        zj.ImageStampFormat,
+        zj.SerialBatesSeed,
+        zo.outputsetname,
+        zj.Stitchtiff,
+        zj.StitchText,
+        zs.[Description],
+        zj.MediaNamePrefix,
+        zm.ModuleDesc,
+        zj.recordstatus,
+        zj.resultid,
+        zru.resultdesc
+ORDER BY zr.ProductionID,
+        zj.jobid
+ 
+end
+ 
+/****************History of DEW Jobs****************/
+ 
+IF       @Option = 5
+ 
+OR       @option = 7
+ 
+BEGIN
+Create table #tmp_Daylight_saving (years Int, Startdate datetime not null, Enddate datetime not null)
+--Drop table #tmp_Daylight_saving
+Insert into #tmp_Daylight_saving  (years, Startdate, enddate)
+values  (2007,'2007-3-11 00:00:00.001', '2007-11-4 00:00:00.001')
+Insert into #tmp_Daylight_saving  (years, Startdate, enddate)
+values  (2008,'2008-3-9 00:00:00.001','2008-11-2 00:00:00.001')
+Insert into #tmp_Daylight_saving  (years, Startdate, enddate)
+values  (2009,'2009-3-8 00:00:00.001','2009-11-1 00:00:00.001')
+Insert into #tmp_Daylight_saving  (years, Startdate, enddate)
+values  (2010,'2010-3-14 00:00:00.001','2010-11-7 00:00:00.001')
+ 
+select
+       
+        zdw.dewjobid,
+        Case
+                When datepart(year,createddate) = zdls.years and zdw.createddate between zdls.startdate and zdls.Enddate
+                Then ABS(DATEDIFF(second,Createddate,(Dateadd(hour,-7,endtime)))) -- Daylight Savings Time
+                else ABS(DATEDIFF(second,Createddate,(Dateadd(hour,-8,endtime)))) -- Standard Time
+                                        End as seconds
+Into    #tmp_seconds
+From    Productionmanagerdewjob zdw
+Join    #tmp_Daylight_saving zdls
+on              datepart(year,zdw.createddate) = zdls.years
+where   zdw.productionid BETWEEN @StartProdID and @EndProdID
+ 
+ 
+SELECT
+        zdw.ProductionID,
+        zdw.CreatedDate,
+         OutputSet = CASE WHEN zdw.OutputSetID IS NULL THEN 'Conversion Toolkit'
+                                ELSE zo.OutputSetName
+                                END,
+        zdw.ProductionType,
+        zdw.DataFormatType,
+        zdw.ImageFormatType,
+        zdw.KeyValueField,
+        zdw.TextFormat,
+        zdw.ConfigPath,
+        zdw.DataFilePath,
+        zdw.ImageFilePath,
+        zdw.FieldCount,
+        IncludeBodyField = Case  when zdw.IncludeBodyField = 1 then 'Yes'
+                                        Else 'No'
+                                        end,
+        zdw.CustomSprocName,
+        IncludeRedactedData = Case       when zdw.IncludeRedactedData = 1 then 'Yes'    
+                                        Else 'No'
+                                        END,
+        FirstName = Case When zdw.CreatedBy is null then 'NULL'
+                                         else zu.FirstName
+                                         END,
+        LastName =      Case When zdw.CreatedBy is null then 'NULL'
+                                        else zu.lastName
+                                        END,
+        Case            when zdw.Endtime is not null and tmpt.seconds > 0 then (CONVERT(CHAR(8),DATEADD(ss,tmpt.seconds,0),108))
+                                When zdw.Endtime is not null and tmpt.seconds = 0 then (CONVERT(CHAR(8),DATEADD(ss,1,tmpt.seconds),108))
+                                when zdw.Endtime = null then 'JOB DID NOT FINISH'
+                                        END as Elasped_Time,
+ 
+ 
+        zdw.MachineName,
+        zdw.DewJobId
+FROM    ProductionManagerDewJob zdw
+LEFT JOIN        PM_Outputset zo
+ON      zdw.outputsetid = zo.outputsetid
+left outer JOIN PM_User zu
+ON       zdw.Createdby = zu.UserID
+JOIN     PM_ProductionRun zr
+ON      zdw.productionid = zr.productionid
+JOIN    #tmp_seconds tmpt
+on      tmpt.dewjobid = zdw.dewjobid
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+ORDER BY  zr.ProductionID,
+          zdw.jobid,
+          zdw.DewJobId desc
+ 
+End
+ 
+/********************
+--Coming Soon
+ 
+If      @Option = 6
+or       @option = 7
+ 
+begin
+ 
+Select   'Elapsed Time for Jobs'
+ 
+Select
+        zr.productionid,
+        zj.jobid,
+        zr.rundesc,
+        Case
+                When (DATEDIFF(minute, zj.createddate,zj.modifieddate) - 478) < 5 Then '5 Minutes or less'
+                else (CAST ((DATEDIFF(minute, zj.createddate,zj.modifieddate)- 478) as VarChar)+(' min'))
+                End as Job_Elapsed_Time,
+        zj.createddate,
+        zj.modifieddate,
+        zm.moduledesc
+from     PM_Job zj
+join     PM_PRoductionrun zr
+on       zj.runid = zr.runid
+join     pm_Moduletype zm
+on       zj.moduletypeid = zm.moduletypeid
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+Order by zr.productionid, zj.jobid
+ 
+Select
+        zr.productionID,
+        zr.rundesc,
+        Case
+                When (DATEDIFF(minute, zr.createddate,zr.modifieddate) - 478) < 5 Then '5 Minutes or less'
+                else (CAST ((DATEDIFF(minute, zr.createddate,zr.modifieddate)- 478) as VarChar)+(' min'))
+                End as Job_Elapsed_Time
+        --Total_Elapsed_Time = ((CAST (DATEDIFF(minute, zr.createddate,zr.modifieddate) as VarChar))+(' min'))
+From PM_ProductionRun zr
+Where   zr.ProductionID BETWEEN @StartProdID and @EndProdID
+Order by zr.productionid
+ 
+end
+ 
+ 
+***********************/
+ 
+ENDSPROC:
